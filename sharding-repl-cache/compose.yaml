@@ -1,0 +1,465 @@
+name: sharding-repl-cache
+
+services:
+  configSrv_1:
+    image: mongo:latest
+    container_name: configSrv_1
+    restart: always
+    ports:
+      - "27017:27017"
+    networks:
+      app-network:
+        ipv4_address: 173.17.0.10
+    volumes:
+      - config-1-data:/data/db
+    command:
+      [
+        "--configsvr",
+        "--replSet",
+        "config_server",
+        "--bind_ip_all",
+        "--port",
+        "27017"
+      ] 
+    healthcheck:
+      test: [ "CMD", "mongosh", "--port", "27017", "--eval", "db.adminCommand('ping')" ]
+      interval: 5s
+      start_period: 10s
+      timeout: 5s
+      retries: 5
+
+  configSrv_2:
+    image: mongo:latest
+    container_name: configSrv_2
+    restart: always
+    ports:
+      - "27024:27017"
+    networks:
+      app-network:
+        ipv4_address: 173.17.0.3
+    volumes:
+      - config-2-data:/data/db
+    command:
+      [
+        "--configsvr",
+        "--replSet",
+        "config_server",
+        "--bind_ip_all",
+        "--port",
+        "27017"
+      ] 
+    healthcheck:
+      test: [ "CMD", "mongosh", "--port", "27017", "--eval", "db.adminCommand('ping')" ]
+      interval: 5s
+      start_period: 10s
+      timeout: 5s
+      retries: 5
+
+  configSrv_init:
+    image: mongo:latest
+    container_name: configSrv_init
+    depends_on:
+        configSrv_1:
+          condition: service_started
+        configSrv_2:
+          condition: service_started
+    networks:
+      app-network:
+    volumes:
+      - ./scripts/config_server_init.sh:/scripts/config_server_init.sh:ro
+    entrypoint: ["/bin/bash"]
+    command: ["/scripts/config_server_init.sh"]
+    restart: "no"
+
+  shard1_1:
+    image: mongo:latest
+    container_name: shard1_1
+    restart: always
+    ports:
+      - "27018:27018"
+    networks:
+      app-network:
+        ipv4_address: 173.17.0.9
+    volumes:
+      - shard1-1-data:/data/db
+    command:
+      [
+        "--shardsvr",
+        "--replSet",
+        "shard1",
+        "--bind_ip_all",
+        "--port",
+        "27018"
+      ]
+    healthcheck:
+      test: [ "CMD", "mongosh", "--port", "27018", "--eval", "db.adminCommand('ping')" ]
+      interval: 5s
+      start_period: 10s
+      timeout: 5s
+      retries: 5
+  
+  shard1_2:
+    image: mongo:latest
+    container_name: shard1_2
+    restart: always
+    ports:
+      - "27021:27018"
+    networks:
+      app-network:
+        ipv4_address: 173.17.0.6
+    volumes:
+      - shard1-2-data:/data/db
+    command:
+      [
+        "--shardsvr",
+        "--replSet",
+        "shard1",
+        "--bind_ip_all",
+        "--port",
+        "27018"
+      ]
+    healthcheck:
+      test: [ "CMD", "mongosh", "--port", "27018", "--eval", "db.adminCommand('ping')" ]
+      interval: 5s
+      start_period: 10s
+      timeout: 5s
+      retries: 5
+
+  shard1_init:
+    image: mongo:latest
+    container_name: shard1_init
+    depends_on:
+        shard1_1:
+          condition: service_started
+        shard1_2:
+          condition: service_started
+    networks:
+      app-network:
+    volumes:
+      - ./scripts/shard1_init.sh:/scripts/shard1_init.sh:ro
+    entrypoint: ["/bin/bash"]
+    command: ["/scripts/shard1_init.sh"]
+    restart: "no"
+
+  shard2_1:
+    image: mongo:latest
+    container_name: shard2_1
+    restart: always
+    ports:
+      - "27019:27019"
+    networks:
+      app-network:
+        ipv4_address: 173.17.0.8
+    volumes:
+      - shard2-1-data:/data/db
+    command:
+      [
+        "--shardsvr",
+        "--replSet",
+        "shard2",
+        "--bind_ip_all",
+        "--port",
+        "27019"
+      ]
+    healthcheck:
+      test: [ "CMD", "mongosh", "--port", "27019", "--eval", "db.adminCommand('ping')" ]
+      interval: 5s
+      start_period: 10s
+      timeout: 5s
+      retries: 5
+
+  shard2_2:
+    image: mongo:latest
+    container_name: shard2_2
+    restart: always
+    ports:
+      - "27022:27019"
+    networks:
+      app-network:
+        ipv4_address: 173.17.0.5
+    volumes:
+      - shard2-2-data:/data/db
+    command:
+      [
+        "--shardsvr",
+        "--replSet",
+        "shard2",
+        "--bind_ip_all",
+        "--port",
+        "27019"
+      ]
+    healthcheck:
+      test: [ "CMD", "mongosh", "--port", "27019", "--eval", "db.adminCommand('ping')" ]
+      interval: 5s
+      start_period: 10s
+      timeout: 5s
+      retries: 5
+
+  shard2_init:
+    image: mongo:latest
+    container_name: shard2_init
+    depends_on:
+        shard2_1:
+          condition: service_started
+        shard2_2:
+          condition: service_started
+    networks:
+      app-network:
+    volumes:
+      - ./scripts/shard2_init.sh:/scripts/shard2_init.sh:ro
+    entrypoint: ["/bin/bash"]
+    command: ["/scripts/shard2_init.sh"]
+    restart: "no"
+
+  mongos_router:
+    image: mongo:latest
+    container_name: mongos_router
+    restart: always
+    depends_on:
+      - configSrv_1
+      - configSrv_2
+    ports:
+      - "27020:27020"
+    networks:
+      app-network:
+        ipv4_address: 173.17.0.7
+    command:
+      [
+        "mongos",
+        "--configdb", 
+        "config_server/configSrv_1:27017,configSrv_2:27017",
+        "--bind_ip_all",
+        "--port",
+        "27020"
+      ]
+    healthcheck:
+      test: [ "CMD", "mongosh", "--port", "27020", "--eval", "db.adminCommand('ping')" ]
+      interval: 5s
+      start_period: 10s
+      timeout: 5s
+      retries: 5
+
+  mongos_router_2:
+    image: mongo:latest
+    container_name: mongos_router_2
+    restart: always
+    depends_on:
+      - configSrv_1
+      - configSrv_2
+    ports:
+      - "27023:27020"
+    networks:
+      app-network:
+        ipv4_address: 173.17.0.4
+    command:
+      [
+        "mongos",
+        "--configdb", 
+        "config_server/configSrv_1:27017,configSrv_2:27017",
+        "--bind_ip_all",
+        "--port",
+        "27020"
+      ]
+    healthcheck:
+      test: [ "CMD", "mongosh", "--port", "27020", "--eval", "db.adminCommand('ping')" ]
+      interval: 5s
+      start_period: 10s
+      timeout: 5s
+      retries: 5
+
+  router_init:
+    image: mongo:latest
+    container_name: router_init
+    depends_on:
+        mongos_router:
+          condition: service_started
+        mongos_router_2:
+          condition: service_started
+        shard1_init:
+          condition: service_completed_successfully
+        shard2_init:
+          condition: service_completed_successfully
+    networks:
+      app-network:
+    volumes:
+      - ./scripts/router_init.sh:/scripts/router_init.sh:ro
+    entrypoint: ["/bin/bash"]
+    command: ["/scripts/router_init.sh"]
+    restart: "no"
+
+  redis_1:
+    image: "redis:latest"
+    container_name: redis_1
+    ports:
+      - "6379"
+    volumes:
+      - redis_1_data:/data
+      - ./redis/redis.conf:/usr/local/etc/redis/redis.conf
+    command: [ "redis-server", "/usr/local/etc/redis/redis.conf" ]
+    networks:
+      app-network:
+        ipv4_address: 173.17.0.11
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      start_period: 10s
+      timeout: 5s
+      retries: 5
+
+  redis_2:
+    image: "redis:latest"
+    container_name: redis_2
+    ports:
+      - "6379"
+    volumes:
+      - redis_2_data:/data
+      - ./redis/redis.conf:/usr/local/etc/redis/redis.conf
+    command: [ "redis-server", "/usr/local/etc/redis/redis.conf" ]
+    networks:
+      app-network:
+        ipv4_address: 173.17.0.12
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      start_period: 10s
+      timeout: 5s
+      retries: 5
+
+  redis_3:
+    image: "redis:latest"
+    container_name: redis_3
+    ports:
+      - "6379"
+    volumes:
+      - redis_3_data:/data
+      - ./redis/redis.conf:/usr/local/etc/redis/redis.conf
+    command: [ "redis-server", "/usr/local/etc/redis/redis.conf" ]
+    networks:
+      app-network:
+        ipv4_address: 173.17.0.13
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      start_period: 10s
+      timeout: 5s
+      retries: 5
+
+  redis_4:
+    image: "redis:latest"
+    container_name: redis_4
+    ports:
+      - "6379"
+    volumes:
+      - redis_4_data:/data
+      - ./redis/redis.conf:/usr/local/etc/redis/redis.conf
+    command: [ "redis-server", "/usr/local/etc/redis/redis.conf" ]
+    networks:
+      app-network:
+        ipv4_address: 173.17.0.14
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      start_period: 10s
+      timeout: 5s
+      retries: 5
+
+  redis_5:
+    image: "redis:latest"
+    container_name: redis_5
+    ports:
+      - "6379"
+    volumes:
+      - redis_5_data:/data
+      - ./redis/redis.conf:/usr/local/etc/redis/redis.conf
+    command: [ "redis-server", "/usr/local/etc/redis/redis.conf" ]
+    networks:
+      app-network:
+        ipv4_address: 173.17.0.15
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      start_period: 10s
+      timeout: 5s
+      retries: 5
+
+  redis_6:
+    image: "redis:latest"
+    container_name: redis_6
+    ports:
+      - "6379"
+    volumes:
+      - redis_6_data:/data
+      - ./redis/redis.conf:/usr/local/etc/redis/redis.conf
+    command: [ "redis-server", "/usr/local/etc/redis/redis.conf" ]
+    networks:
+      app-network:
+        ipv4_address: 173.17.0.16
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      start_period: 10s
+      timeout: 5s
+      retries: 5
+
+  redis_cluster_init:
+    image: redis:latest
+    container_name: redis_cluster_init
+    depends_on:
+      redis_1:
+        condition: service_healthy
+      redis_2:
+        condition: service_healthy
+      redis_3:
+        condition: service_healthy
+      redis_4:
+        condition: service_healthy
+      redis_5:
+        condition: service_healthy
+      redis_6:
+        condition: service_healthy
+    networks:
+      app-network:
+    volumes:
+      - ./scripts/redis_cluster_init.sh:/scripts/redis_cluster_init.sh:ro
+    entrypoint: ["/bin/bash"]
+    command: ["/scripts/redis_cluster_init.sh"]
+    restart: "no"
+
+  pymongo_api:
+    container_name: pymongo_api
+    build: 
+      context: api_app
+      dockerfile: Dockerfile
+    depends_on:
+      - mongos_router
+      - mongos_router_2
+    ports:
+      - 8081:8080
+    networks:
+      app-network:
+    environment:
+      MONGODB_URL: "mongodb://mongos_router:27020,mongos_router_2:27020"
+      MONGODB_DATABASE_NAME: "somedb"
+      REDIS_URL: "redis://173.17.0.11:6379,173.17.0.12:6379,173.17.0.13:6379,173.17.0.14:6379,173.17.0.15:6379,173.17.0.16:6379" 
+
+volumes:
+  mongodb1_data_container:
+  config-1-data:
+  config-2-data:
+  shard1-1-data:
+  shard1-2-data:
+  shard2-1-data:
+  shard2-2-data:
+  redis_1_data:
+  redis_2_data:
+  redis_3_data:
+  redis_4_data:
+  redis_5_data:
+  redis_6_data:
+
+networks:
+  app-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 173.17.0.0/16
