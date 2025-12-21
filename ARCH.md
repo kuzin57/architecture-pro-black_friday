@@ -26,6 +26,9 @@
 
 #### 2. Шардирование
 ```javascript
+sh.addShard( "shard1/shard1:27018");
+sh.addShard( "shard2/shard2:27019");
+sh.enableSharding("somedb");
 sh.shardCollection("somedb.orders", { "geozone": 1 });
 ```
 
@@ -36,6 +39,9 @@ sh.shardCollection("somedb.orders", { "geozone": 1 });
 или
 
 ```javascript
+sh.addShard( "shard1/shard1:27018");
+sh.addShard( "shard2/shard2:27019");
+sh.enableSharding("somedb");
 sh.shardCollection("somedb.orders", { "user_id": "hashed" });
 ```
 
@@ -167,10 +173,133 @@ db.carts.createIndex({ "expires_at": 1 });
 - Доля документов в шарде от максимального размера шарда. Мы можем ввести пороговое значение, и если оно превышено, то в чатике алертов появится предупреждение, на которое мы отреагируем.
 - Количество запросов к шардам. Мы также можем вветис пороговое значение, о превышении которого мы узнаем от автоматики. Причем было бы здорово иметь распределение запросов по категориям, чтобы понимать, какие из них в одном шарде самые популярные.
 - Распределение данных в одном шарде. Это поможет при перераспределении данных.
+- CPU Utilization, чтобы понимать, насколько загружены сервера. Если видим перегрузку какого-то сервера, то вероятно он не справляется с тем кол-вом запросов, которое на него приходит и нужно перешардировать данные, проанализировав, какие запросы наиболее популярные и загружают сервер.
+- I/O Utilization, чтобы понимать, насколько загружены диски. Опять же, если видим слишком большую нагрузку на диск на каком-то сервере, то необходимо сделать аггрегационный запрос и понять, какие данные можно отделить на другой шард
+- Network utilization - аналогично двум предыдущим пунктам
+- Latency - при высоких значениях этой метрики стоит посмотреть на план долгих запросов и понять, правильно ли используются индексы, какая часть запроса ест больше всего времени. В зависимости от этого стоит принять решения о перешардировании, чтобы оптимизировать определенную часть запроса. Либо может быть достаточно более специфичного индекса, который позволит быстрее выполнять конкретный запрос.
 
 Как будем реагировать на повышение нагрузки/неравномерное распределение данных:
 - Мы можем создавать разбивать "жирные" категории на несколько шардов. То есть ввести, к примеру, поле `category_part`, и дополнительно шардировать по нему, если в одной категории слишком много товаров. Один `part` будет в себе содержат максимально N товаров, и если это значение превышается, то мы инкрементируем `current_part` и все последующие товары будут попадать в новый шард (если в шарде и так много товаров, то мы просто введем несколько `category_part` и распределим полученные данные по разным шардам)
 - Если мы видим, что на определенный шард идет слишком много запросов, то мы смотрим на метрику распределения запросов по категориям на этом конкретном шарде и в зависимости от этого переносим документы одной из популярных категорий в другой шард.
+
+#### Примеры скриптов перераспределения документов
+
+##### 1. Перемещение категории на другой шард с использованием зон
+
+```javascript
+use somedb;
+
+sh.addShardToZone("shard2", "electronics_zone");
+sh.updateZoneKeyRange(
+  "somedb.products",
+  { "category": "electronics" },
+  { "category": "electronics\uffff" },
+  "electronics_zone"
+);
+sh.startBalancer();
+sh.status();
+
+// После завершения перемещения можно удалить зону (опционально)
+// sh.removeRangeFromZone("somedb.products", { "category": "electronics" }, { "category": "electronics\uffff" });
+// sh.removeShardFromZone("shard2", "electronics_zone");
+```
+
+##### 3. Разделение категории на части (category_part) для распределения по шардам
+
+```javascript
+use somedb;
+
+const category = "electronics";
+const maxDocsPerPart = 10000;
+
+const totalDocs = db.products.countDocuments({ category: category });
+const numParts = Math.ceil(totalDocs / maxDocsPerPart);
+
+print(`Разделяем категорию ${category} на ${numParts} частей`);
+
+let partIndex = 0;
+db.products.find({ category: category }).forEach(function(doc) {
+  const newPart = partIndex % numParts;
+  db.products.updateOne(
+    { _id: doc._id },
+    { $set: { category_part: newPart } }
+  );
+  partIndex++;
+});
+
+sh.shardCollection("somedb.products_new", { "category": 1, "category_part": 1 });
+
+db.products.find({ category: category }).forEach(function(doc) {
+  db.products_new.insertOne(doc);
+});
+
+// После миграции переименовать коллекции
+// db.products.renameCollection("products_old");
+// db.products_new.renameCollection("products");
+```
+
+##### 4. Скрипт для автоматического перемещения перегруженной категории
+
+```javascript
+function moveCategoryToLessLoadedShard(categoryName, sourceShard, targetShard) {
+  use somedb;
+  
+  print(`Начинаем перемещение категории "${categoryName}" с ${sourceShard} на ${targetShard}`);
+  
+  const zoneName = `${categoryName}_zone_${Date.now()}`;
+  try {
+    sh.addShardToZone(targetShard, zoneName);
+    print(`Создана зона ${zoneName} для шарда ${targetShard}`);
+  } catch (e) {
+    print(`Зона уже существует или ошибка: ${e}`);
+  }
+  
+  sh.updateZoneKeyRange(
+    "somedb.products",
+    { "category": categoryName },
+    { "category": categoryName + "\uffff" },
+    zoneName
+  );
+  print(`Назначен диапазон категории "${categoryName}" на зону ${zoneName}`);
+  
+  sh.startBalancer();
+  print("Балансировщик запущен");
+  
+  let moved = false;
+  let attempts = 0;
+  const maxAttempts = 60;
+  
+  while (!moved && attempts < maxAttempts) {
+    sleep(5000);
+    attempts++;
+    
+    use config;
+    const chunks = db.chunks.find({
+      ns: "somedb.products",
+      "min.category": { $lte: categoryName },
+      "max.category": { $gte: categoryName }
+    }).toArray();
+    
+    const allOnTarget = chunks.every(chunk => chunk.shard === targetShard);
+    
+    if (allOnTarget && chunks.length > 0) {
+      moved = true;
+      print(`Категория "${categoryName}" успешно перемещена на ${targetShard}`);
+    } else {
+      print(`Попытка ${attempts}/${maxAttempts}: перемещение в процессе...`);
+    }
+  }
+  
+  if (!moved) {
+    print(`ВНИМАНИЕ: Перемещение категории "${categoryName}" не завершено за отведенное время`);
+  }
+  
+  return moved;
+}
+
+// Пример использования:
+// moveCategoryToLessLoadedShard("electronics", "shard1", "shard2");
+```
 
 ## Задание 9
 
